@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <UseWinUI>true</UseWinUI>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <Platforms>x64;ARM64</Platforms>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>../../resources/branding/PadCraft.ico</ApplicationIcon>
+    <AssemblyTitle>VosPad</AssemblyTitle>
+    <Product>VosPad</Product>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- VosPad uses WinUI only. Referencing the full metapackage also ships the
+         unused AI, ML, Search, Widgets and DWrite component payloads. -->
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.3.9" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.InteractiveExperiences" Version="2.1.9" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Runtime" Version="2.5.1" />
+    <PackageReference Include="QRCoder" Version="1.8.0" />
+    <ProjectReference Include="../PadCraft.Core/PadCraft.Core.csproj" />
+    <ProjectReference Include="../PadCraft.Contracts/PadCraft.Contracts.csproj" />
+    <ProjectReference Include="../PadCraft.Desktop/PadCraft.Desktop.csproj" />
+    <Content Include="../../resources/branding/PadCraft.ico" Link="Assets/PadCraft.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../resources/branding/PadCraft.png" Link="Assets/PadCraft.png" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <!-- Unpackaged WinUI publishing must include the generated application resource index. -->
+  <Target Name="PublishUiIndex" BeforeTargets="ComputeResolvedFilesToPublishList" DependsOnTargets="$(GenerateProjectPriFile)">
+    <ItemGroup>
+      <ResolvedFileToPublish Include="$(ProjectPriFullPath)" Condition="Exists('$(ProjectPriFullPath)')">
+        <RelativePath>$(ProjectPriFileName)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
+  <ItemGroup><ProjectReference Include="../VosPad.Localization/VosPad.Localization.csproj" /></ItemGroup>
+</Project>

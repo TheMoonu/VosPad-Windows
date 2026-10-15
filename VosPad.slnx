@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/PadCraft.Contracts/PadCraft.Contracts.csproj" />
+    <Project Path="src/PadCraft.Core/PadCraft.Core.csproj" />
+    <Project Path="src/PadCraft.Desktop/PadCraft.Desktop.csproj" />
+    <Project Path="src/PadCraft.Receiver/PadCraft.Receiver.csproj" />
+    <Project Path="src/PadCraft.DriverBridge/PadCraft.DriverBridge.csproj" />
+    <Project Path="src/PadCraft.DriverSetup/PadCraft.DriverSetup.csproj" />
+    <Project Path="src/VosPad.Localization/VosPad.Localization.csproj" />
+  </Folder>
+</Solution>

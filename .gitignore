@@ -1,0 +1,48 @@
+# Local dependencies and generated output
+/.tools/
+/artifacts/
+/runtime/
+**/bin/
+**/obj/
+**/vendor/
+**/__pycache__/
+.vs/
+.idea/
+*.user
+*.suo
+*.log
+*.tmp
+*.pdb
+*.dll
+*.exe
+*.msi
+*.msix
+*.msixbundle
+*.wixpdb
+*.zip
+*.nupkg
+
+# Private development and distribution material
+/tests/
+/scripts/
+/docs/
+/src/PadCraft.Setup/
+/src/PadCraft.Installer/
+
+# Credentials, local identity and pairing data
+.env
+.env.*
+*.pfx
+*.p12
+*.pem
+*.key
+*.snk
+*.cer
+*.crt
+identity.bin
+settings.bin
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini

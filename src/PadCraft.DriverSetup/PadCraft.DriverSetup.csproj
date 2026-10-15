@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>../../resources/branding/PadCraft.ico</ApplicationIcon>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="HIDMaestro.Core"><HintPath>../PadCraft.DriverBridge/vendor/HIDMaestro.Core.dll</HintPath><Private>true</Private></Reference>
+  </ItemGroup>
+  <Target Name="RequireSdk" BeforeTargets="ResolveReferences">
+    <Error Condition="!Exists('../PadCraft.DriverBridge/vendor/HIDMaestro.Core.dll')" Text="Driver setup requires the verified HIDMaestro v1.11.0 SDK." />
+  </Target>
+  <ItemGroup><ProjectReference Include="../VosPad.Localization/VosPad.Localization.csproj" /></ItemGroup>
+</Project>

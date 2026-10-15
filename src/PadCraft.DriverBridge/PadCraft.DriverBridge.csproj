@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0-windows10.0.26100.0</TargetFramework><AssemblyName>PadCraft.DriverBridge</AssemblyName></PropertyGroup>
+  <PropertyGroup Condition="Exists('vendor/HIDMaestro.Core.dll')"><DefineConstants>$(DefineConstants);WITH_HIDMAESTRO</DefineConstants></PropertyGroup>
+  <ItemGroup><ProjectReference Include="../PadCraft.Contracts/PadCraft.Contracts.csproj" /></ItemGroup>
+  <ItemGroup Condition="Exists('vendor/HIDMaestro.Core.dll')"><Reference Include="HIDMaestro.Core"><HintPath>vendor/HIDMaestro.Core.dll</HintPath><Private>true</Private></Reference></ItemGroup>
+  <ItemGroup><ProjectReference Include="../VosPad.Localization/VosPad.Localization.csproj" /></ItemGroup>
+</Project>

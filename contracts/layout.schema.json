@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:padcraft:layout:1",
+  "type": "object", "additionalProperties": false,
+  "required": ["schemaVersion", "id", "name", "theme", "controls"],
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
+    "name": {"type": "string", "minLength": 1, "maxLength": 64},
+    "locked": {"type": "boolean", "default": true},
+    "theme": {"type":"object", "additionalProperties":false, "required":["material","shellColor","accentColor"], "properties":{
+      "material":{"enum":["matte-plastic","titanium","transparent-tech"]},
+      "shellColor":{"type":"string","pattern":"^#[A-Fa-f0-9]{6}$"},
+      "accentColor":{"type":"string","pattern":"^#[A-Fa-f0-9]{6}$"},
+      "lighting":{"const":"soft-studio","default":"soft-studio"},
+      "reflection":{"type":"number","minimum":0,"maximum":1,"default":0.35}
+    }},
+    "controls":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"object","additionalProperties":false,"required":["id","type","mapping","x","y","width","height"],"properties":{
+      "id":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,48}$"},
+      "type":{"enum":["button","stick","trigger"]},
+      "mapping":{"enum":["XBOX_A","XBOX_B","XBOX_X","XBOX_Y","LB","RB","LT","RT","START","SELECT","UP","DOWN","LEFT","RIGHT","LS","RS","LEFT_STICK","RIGHT_STICK"]},
+      "x":{"type":"number","minimum":0,"maximum":1},"y":{"type":"number","minimum":0,"maximum":1},
+      "width":{"type":"number","minimum":0.045,"maximum":0.35},"height":{"type":"number","minimum":0.08,"maximum":0.55},
+      "scale":{"type":"number","minimum":0.8,"maximum":1.5,"default":1},
+      "style":{"enum":["raised-round","rounded-square"],"default":"raised-round"},
+      "haptic":{"enum":["off","light","medium","strong"],"default":"light"}
+    },"allOf":[
+      {"if":{"properties":{"type":{"const":"stick"}}},"then":{"properties":{"mapping":{"enum":["LEFT_STICK","RIGHT_STICK"]}}},"else":{"properties":{"mapping":{"not":{"enum":["LEFT_STICK","RIGHT_STICK"]}}}}},
+      {"if":{"properties":{"type":{"const":"trigger"}}},"then":{"properties":{"mapping":{"enum":["LT","RT"]}}},"else":{"properties":{"mapping":{"not":{"enum":["LT","RT"]}}}}}
+    ]}}
+  }
+}
