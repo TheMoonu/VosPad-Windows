@@ -5,9 +5,9 @@ using VosPad.Localization;
 
 namespace PadCraft.Core;
 
-public sealed record TrustedDevice(Guid Id, string Name, string SecretHash, int? LastSlot, DateTimeOffset CreatedAt, DateTimeOffset SeenAt);
+public sealed record TrustedDevice(Guid Id, string Name, string SecretHash, int? LastSlot, DateTimeOffset CreatedAt, DateTimeOffset SeenAt, string? UdpKey = null);
 public sealed record ReceiverConfig(string Name, string Address = "127.0.0.1", int Port = 8765,
-    string Backend = "diagnostic", string? BridgePath = null);
+    string Backend = "diagnostic", string? BridgePath = null, bool Bluetooth = false);
 public sealed record SavedData(ReceiverConfig Config, Preferences Preferences, List<TrustedDevice> Devices, List<PadLayout> Layouts);
 
 public sealed class Store

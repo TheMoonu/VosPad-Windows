@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
     <Nullable>enable</Nullable>
-    <Version>1.0.8</Version>
+    <Version>1.0.9</Version>
     <Product>VosPad</Product>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>14</LangVersion>

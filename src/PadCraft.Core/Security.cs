@@ -10,6 +10,7 @@ public sealed class Pairing
     private string? token;
     private long created;
     public bool Active => token is not null && Stopwatch.GetElapsedTime(created).TotalSeconds < 120;
+    internal string? Current => Active ? token : null;
     public string Issue()
     {
         token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));

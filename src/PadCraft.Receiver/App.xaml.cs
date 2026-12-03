@@ -9,9 +9,50 @@ namespace PadCraft.ReceiverApp;
 
 public partial class App : Microsoft.UI.Xaml.Application
 {
+    private Instance? instance;
     private Window? window;
     public App() => InitializeComponent();
     protected override void OnLaunched(LaunchActivatedEventArgs args)
+    {
+        if (window is not null)
+        {
+            Instance.Focus();
+            return;
+        }
+
+        using var identity = WindowsIdentity.GetCurrent();
+        var elevated = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        // An ordinary launch keeps this guard while Windows prompts for elevation.
+        using var launch = elevated ? null : Instance.Enter("Launch");
+        if ((!elevated && launch is null) || !Claim())
+        {
+            Reuse();
+            return;
+        }
+
+        try { Open(elevated); }
+        catch
+        {
+            Release();
+            throw;
+        }
+    }
+
+    private bool Claim() => (instance = Instance.Enter("Active")) is not null;
+
+    private void Release()
+    {
+        instance?.Dispose();
+        instance = null;
+    }
+
+    private void Reuse()
+    {
+        Instance.Focus();
+        Exit();
+    }
+
+    private void Open(bool elevated)
     {
         L10n.Init();
         bool? gameMode;
@@ -30,21 +71,30 @@ public partial class App : Microsoft.UI.Xaml.Application
         }
         catch (Exception error) when (error is IOException or System.Security.Cryptography.CryptographicException or System.Text.Json.JsonException)
         { gameMode = false; }
-        if (gameMode is true)
+        if (gameMode is true && !elevated)
         {
-            using var identity = WindowsIdentity.GetCurrent();
-            if (!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
+            // The elevated child must claim the same receiver slot before opening a window.
+            Release();
+            try
             {
-                try
+                var info = new ProcessStartInfo(Environment.ProcessPath ?? throw new IOException(L10n.Text("接收器路径不可用。")))
                 {
-                    var info = new ProcessStartInfo(Environment.ProcessPath ?? throw new IOException(L10n.Text("接收器路径不可用。"))) { UseShellExecute = true, Verb = "runas", WorkingDirectory = AppContext.BaseDirectory };
-                    info.ArgumentList.Add("--driver");
-                    Process.Start(info);
-                    Exit();
+                    UseShellExecute = true, Verb = "runas", WorkingDirectory = AppContext.BaseDirectory,
+                };
+                info.ArgumentList.Add("--driver");
+                using var child = Process.Start(info);
+                Exit();
+                return;
+            }
+            catch (Exception error) when (error is Win32Exception or IOException or InvalidOperationException)
+            {
+                if (!Claim())
+                {
+                    Reuse();
                     return;
                 }
-                catch (Exception error) when (error is Win32Exception or IOException or InvalidOperationException)
-                { gameMode = false; message = L10n.Text("未获得管理员权限，当前使用输入诊断模式。"); }
+                gameMode = false;
+                message = L10n.Text("未获得管理员权限，当前使用输入诊断模式。");
             }
         }
         try { window = new MainWindow(gameMode, message); }
@@ -58,6 +108,14 @@ public partial class App : Microsoft.UI.Xaml.Application
                 },
             } };
         }
+        var handle = WinRT.Interop.WindowNative.GetWindowHandle(window);
+        Instance.Mark(handle);
+        window.Closed += (_, _) =>
+        {
+            Instance.Unmark(handle);
+            Release();
+            window = null;
+        };
         window.Activate();
     }
 }

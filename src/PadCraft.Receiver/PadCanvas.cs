@@ -12,10 +12,9 @@ namespace PadCraft.ReceiverApp;
 public sealed class PadCanvas : Canvas
 {
     private sealed record Key(Border Body, TextBlock Text);
-    private sealed record Stick(Border Ring, Border Cap, TextBlock Text, double Travel);
+    private sealed record Stick(Border Ring, Border Cap, double Travel);
     private sealed record Trigger(Border Body, TextBlock Text, Border Fill, double Width);
     private readonly Dictionary<string, Key> keys = [];
-    private readonly Dictionary<string, Stick> sticks = [];
     private readonly Dictionary<string, Trigger> triggers = [];
     private readonly SolidColorBrush white = Brush(0xFFFFFF);
     private readonly SolidColorBrush ink = Brush(0x344054);
@@ -26,12 +25,14 @@ public sealed class PadCanvas : Canvas
     private readonly SolidColorBrush blue = Brush(0x0078D4);
     private readonly SolidColorBrush tint = Brush(0xE8F3FC);
     private PadState? state;
+    private Stick? leftStick, rightStick;
     private double scale, left, top;
 
     private static readonly (string Map, double X, double Y, double W, double H, bool Round)[] Keys =
     [
         ("LB", 204, 32, 90, 30, false), ("RB", 436, 32, 90, 30, false),
         ("SELECT", 292, 126, 34, 34, true), ("START", 348, 126, 34, 34, true),
+        ("LS", 292, 176, 36, 36, true), ("RS", 348, 176, 36, 36, true),
         ("UP", 228, 196, 30, 30, false), ("DOWN", 228, 260, 30, 30, false),
         ("LEFT", 196, 228, 30, 30, false), ("RIGHT", 260, 228, 30, 30, false),
         ("XBOX_Y", 524, 84, 40, 40, true), ("XBOX_X", 482, 126, 40, 40, true),
@@ -53,7 +54,8 @@ public sealed class PadCanvas : Canvas
 
     private void Render()
     {
-        Children.Clear(); keys.Clear(); sticks.Clear(); triggers.Clear();
+        Children.Clear(); keys.Clear(); triggers.Clear();
+        leftStick = rightStick = null;
         if (ActualWidth < 1 || ActualHeight < 1) return;
         scale = Math.Min(ActualWidth / 640, ActualHeight / 300);
         left = (ActualWidth - 640 * scale) / 2;
@@ -62,7 +64,8 @@ public sealed class PadCanvas : Canvas
         {
             var label = c.Map.StartsWith("XBOX_", StringComparison.Ordinal) ? c.Map[5..] : c.Map switch
             {
-                "SELECT" => "▢", "START" => "≡", "UP" => "↑", "DOWN" => "↓", "LEFT" => "←", "RIGHT" => "→", _ => c.Map,
+                "SELECT" => "▢", "START" => "≡", "LS" => "L3", "RS" => "R3",
+                "UP" => "↑", "DOWN" => "↓", "LEFT" => "←", "RIGHT" => "→", _ => c.Map,
             };
             var text = Text(label, c.Round ? 17 : 12, ink);
             var body = Body(c.W, c.H, c.Round ? c.W / 2 : 7, white);
@@ -72,8 +75,8 @@ public sealed class PadCanvas : Canvas
         }
         AddTrigger("LT", 90);
         AddTrigger("RT", 550);
-        AddStick("LS", 140, 126, L10n.Text("左摇杆"));
-        AddStick("RS", 408, 222, L10n.Text("右摇杆"));
+        leftStick = AddStick(140, 126, L10n.Text("左摇杆"));
+        rightStick = AddStick(408, 222, L10n.Text("右摇杆"));
         Paint();
     }
 
@@ -108,20 +111,20 @@ public sealed class PadCanvas : Canvas
         triggers[mapping] = new(body, text, fill, 90 * scale);
     }
 
-    private void AddStick(string mapping, double x, double y, string label)
+    private Stick AddStick(double x, double y, string label)
     {
         var ring = Body(88, 88, 44, surface);
         var grid = new Grid();
         grid.Children.Add(new Border { Width = 1, Height = 64 * scale, Background = track, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
         grid.Children.Add(new Border { Width = 64 * scale, Height = 1, Background = track, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
-        var text = Text(mapping, 12, ink);
         var cap = Body(42, 42, 21, white);
-        cap.Child = text; cap.HorizontalAlignment = HorizontalAlignment.Center; cap.VerticalAlignment = VerticalAlignment.Center;
+        cap.HorizontalAlignment = HorizontalAlignment.Center;
+        cap.VerticalAlignment = VerticalAlignment.Center;
         grid.Children.Add(cap); ring.Child = grid;
         Place(ring, x, y, 88, 88);
         var caption = Text(label, 11, muted); caption.Width = 88 * scale; caption.Height = 20 * scale;
         Place(caption, x, y + 58, 88, 20);
-        sticks[mapping] = new(ring, cap, text, 19 * scale);
+        return new(ring, cap, 19 * scale);
     }
 
     private bool Pressed(string mapping) => state is not null && (state.Buttons & Bits.GetValueOrDefault(mapping)) != 0;
@@ -142,18 +145,20 @@ public sealed class PadCanvas : Canvas
             trigger.Body.BorderBrush = value > 0.01 ? blue : line;
             trigger.Text.Foreground = value > 0.01 ? blue : ink;
         }
-        foreach (var (mapping, stick) in sticks)
-        {
-            var axis = mapping == "LS" ? state?.Left : state?.Right;
-            var x = Safe(axis?.X ?? 0, -1, 1); var y = Safe(axis?.Y ?? 0, -1, 1);
-            var length = Math.Sqrt(x * x + y * y);
-            var distance = stick.Travel / Math.Max(1, length);
-            stick.Cap.Translation = new((float)(x * distance), (float)(-y * distance), 0);
-            var down = Pressed(mapping);
-            stick.Ring.BorderBrush = down || length > 0.04 ? blue : line;
-            stick.Cap.Background = down ? blue : white;
-            stick.Cap.BorderBrush = down || length > 0.04 ? blue : line;
-            stick.Text.Foreground = down ? white : ink;
-        }
+        PaintStick(leftStick, state?.Left);
+        PaintStick(rightStick, state?.Right);
+    }
+
+    private void PaintStick(Stick? stick, Axis? axis)
+    {
+        if (stick is null) return;
+        var x = Safe(axis?.X ?? 0, -1, 1);
+        var y = Safe(axis?.Y ?? 0, -1, 1);
+        var length = Math.Sqrt(x * x + y * y);
+        var distance = stick.Travel / Math.Max(1, length);
+        stick.Cap.Translation = new((float)(x * distance), (float)(-y * distance), 0);
+        var border = length > 0.04 ? blue : line;
+        stick.Ring.BorderBrush = border;
+        stick.Cap.BorderBrush = border;
     }
 }

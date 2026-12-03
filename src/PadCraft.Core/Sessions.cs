@@ -19,6 +19,7 @@ public sealed class Player(TrustedDevice device, int slot, WebSocket socket)
     internal Guid? QuicId { get; set; }
     internal InputClock Clock { get; } = new();
     internal ushort[] Presses { get; } = new ushort[16];
+    internal BluetoothButtons? BluetoothButtons { get; } = socket is UdpSocket { IsBluetooth: true } ? new() : null;
     internal ushort PulseButtons { get; set; }
     internal long PulseAt { get; set; }
     internal CancellationTokenSource Ended { get; } = new();
@@ -233,13 +234,20 @@ public sealed class Sessions(Store store, IVirtualControllerBackend backend) : I
                 if (delta is > 0 and < 32768 && packet.Ages[i] + player.Clock.DelayMs <= InputPacket.MaxAgeMs && (state.Buttons & (1 << i)) == 0)
                     shortPress |= (ushort)(1 << i);
             }
-            player.PulseButtons |= shortPress;
-            if (shortPress != 0) player.PulseAt = Stopwatch.GetTimestamp();
-            var buttons = (ushort)(state.Buttons | player.PulseButtons);
-            if ((buttons & 3) == 3) buttons &= unchecked((ushort)~3);
-            if ((buttons & 12) == 12) buttons &= unchecked((ushort)~12);
+            ushort buttons, startedPresses = 0;
+            if (player.BluetoothButtons is { } bluetooth)
+                buttons = bluetooth.Apply(player.State.Buttons, state.Buttons, shortPress, packet.Ages, Stopwatch.GetTimestamp(), out startedPresses);
+            else
+            {
+                player.PulseButtons |= shortPress;
+                if (shortPress != 0) player.PulseAt = Stopwatch.GetTimestamp();
+                buttons = (ushort)(state.Buttons | player.PulseButtons);
+                if ((buttons & 3) == 3) buttons &= unchecked((ushort)~3);
+                if ((buttons & 12) == 12) buttons &= unchecked((ushort)~12);
+            }
             var started = Stopwatch.GetTimestamp();
             await backend.Update(player.Slot, state with { Buttons = buttons });
+            player.BluetoothButtons?.Commit(startedPresses, Stopwatch.GetTimestamp());
             if (player.Costs.Count == 256) player.Costs.Dequeue();
             player.Costs.Enqueue(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             for (var i = 0; i < 16; i++)
@@ -249,7 +257,7 @@ public sealed class Sessions(Store store, IVirtualControllerBackend backend) : I
             player.SampleUs = packet.SampleUs;
             player.LastInput = player.LastSeen = Stopwatch.GetTimestamp();
             player.TimedOut = false; player.Frames++;
-            player.Transport = datagram ? "QUIC DATAGRAM" : "WSS";
+            player.Transport = player.Socket is UdpSocket link ? link.Transport : datagram ? "QUIC DATAGRAM" : "WSS";
             return true;
         }
         finally { gate.Release(); }
@@ -265,6 +273,7 @@ public sealed class Sessions(Store store, IVirtualControllerBackend backend) : I
             finally
             {
                 players.Remove(player.Slot); player.Ended.Cancel(); player.PulseButtons = 0;
+                player.BluetoothButtons?.Clear();
                 player.RumbleEnabled = false;
                 lock (rumbleGate) motors[player.Slot - 1] = null;
             }
@@ -272,13 +281,14 @@ public sealed class Sessions(Store store, IVirtualControllerBackend backend) : I
         }
         finally { gate.Release(); }
     }
-    public async Task Kick(int slot, int code = 4003)
+    public Task Kick(int slot, int code = 4003) => Kick(slot, code, null);
+    public async Task Kick(int slot, int code, Guid? expectedDevice)
     {
         Player? player;
         await gate.WaitAsync();
         try { player = players.GetValueOrDefault(slot); }
         finally { gate.Release(); }
-        if (player is null) return;
+        if (player is null || (expectedDevice.HasValue && player.Device.Id != expectedDevice.Value)) return;
         player.MarkClosed(code);
         await Release(player);
         await player.End(code);
@@ -316,6 +326,11 @@ public sealed class Sessions(Store store, IVirtualControllerBackend backend) : I
                 foreach (var p in players.Values)
                 {
                     if (Stopwatch.GetElapsedTime(p.LastSeen).TotalSeconds > 8) { expired.Add(p); continue; }
+                    if (p.BluetoothButtons is { } bluetooth && bluetooth.Expire(p.State.Buttons, Stopwatch.GetTimestamp()))
+                    {
+                        try { await backend.Update(p.Slot, p.State with { Buttons = bluetooth.Output }); }
+                        catch (IOException) { expired.Add(p); continue; }
+                    }
                     if (p.PulseButtons != 0 && Stopwatch.GetElapsedTime(p.PulseAt).TotalMilliseconds >= 16)
                     {
                         p.PulseButtons = 0;
@@ -329,6 +344,7 @@ public sealed class Sessions(Store store, IVirtualControllerBackend backend) : I
                         p.State = PadState.Neutral(p.Slot);
                         p.PulseButtons = 0;
                         p.TimedOut = true;
+                        p.BluetoothButtons?.Clear();
                         Log(L10n.Text("P{0} 输入超时，已归中", p.Slot), true);
                     }
                 }

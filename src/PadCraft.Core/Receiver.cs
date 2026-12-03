@@ -1,9 +1,11 @@
 using System.Net;
+using System.Diagnostics;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using PadCraft.Contracts;
 using Makaretu.Dns;
 using Microsoft.AspNetCore.Builder;
@@ -15,19 +17,42 @@ using VosPad.Localization;
 
 namespace PadCraft.Core;
 
-public sealed record PairCode(int Version, string Host, int Port, string Token, string Fingerprint, string Name);
+public sealed record UdpOffer(int Version, int Port, string Cipher = "AES-256-GCM");
+public sealed record BluetoothOffer(int Version, string Service);
+public interface IBluetoothPeer : IAsyncDisposable
+{
+    bool HasPlayer { get; }
+    void Submit(byte[] packet);
+}
+public interface IBluetoothHost : IAsyncDisposable
+{
+    BluetoothOffer? Offer { get; }
+    string Status { get; }
+    Task Start();
+}
+public delegate Task BluetoothWrite(byte[] packet, bool rumble, CancellationToken cancellation);
+public delegate IBluetoothHost BluetoothFactory(Guid service, Func<BluetoothWrite, IBluetoothPeer> open);
+public sealed record PairCode(int Version, string Host, int Port, string Token, string Fingerprint, string Name, UdpOffer? Udp = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] BluetoothOffer? Bluetooth = null);
 public sealed record PairRequest(string Token, string Name);
 public sealed record Hello(string Type, int Version, Guid DeviceId, string Secret);
 
-public sealed class Receiver(Store store) : IAsyncDisposable
+public sealed class Receiver(Store store, BluetoothFactory? bluetoothFactory = null) : IAsyncDisposable
 {
+    private sealed record PairReply(Guid DeviceId, string Secret, string Name, int Version,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Key);
     private WebApplication? app;
     private X509Certificate2? cert;
     private ServiceDiscovery? discovery;
     private QuicHost? quic;
+    private UdpHost? udp;
+    private IBluetoothHost? bluetooth;
+    private string? bluetoothError;
+    public string BluetoothStatus => bluetooth?.Status ?? bluetoothError ?? L10n.Text("蓝牙已关闭");
     private readonly SemaphoreSlim pairGate = new(1, 1);
     private readonly SemaphoreSlim lifecycle = new(1, 1);
     private readonly Pairing pairing = new();
+    private readonly Dictionary<string, long?> recentHello = [];
     private readonly RateLimit attempts = new(12, TimeSpan.FromMinutes(1));
     private int connections;
     public Sessions? Sessions { get; private set; }
@@ -86,7 +111,17 @@ public sealed class Receiver(Store store) : IAsyncDisposable
             app = service;
             await service.StartAsync();
             quic = await QuicHost.Start(Sessions, cert, address, config.Port);
+            try
+            {
+                udp = new UdpHost(store, Sessions, address, config.Port == 65535 ? 65534 : config.Port + 1,
+                    () => pairing.Current, PairUdp, AttachHello);
+            }
+            catch (System.Net.Sockets.SocketException error)
+            {
+                Sessions.Log("Encrypted UDP unavailable: " + error.SocketErrorCode, true);
+            }
             Sessions.Start();
+            if (config.Bluetooth) await StartBluetooth();
             if (!IPAddress.IsLoopback(address))
             {
                 discovery = new ServiceDiscovery();
@@ -104,7 +139,78 @@ public sealed class Receiver(Store store) : IAsyncDisposable
     {
         if (cert is null || app is null) throw new InvalidOperationException(L10n.Text("请先启动接收器。"));
         await pairGate.WaitAsync();
-        try { return new(1, store.Data.Config.Address, store.Data.Config.Port, pairing.Issue(), Tls.Fingerprint(cert), store.Data.Config.Name); }
+        try { return new(1, store.Data.Config.Address, store.Data.Config.Port, pairing.Issue(), Tls.Fingerprint(cert), store.Data.Config.Name,
+            udp?.Available == true ? new UdpOffer(1, udp.Port) : null, bluetooth?.Offer); }
+        finally { pairGate.Release(); }
+    }
+    public async Task SetBluetooth(bool enabled)
+    {
+        await lifecycle.WaitAsync();
+        try
+        {
+            await store.Save(d => d with { Config = d.Config with { Bluetooth = enabled } });
+            if (bluetooth is not null) { await bluetooth.DisposeAsync(); bluetooth = null; }
+            bluetoothError = null;
+            if (enabled && Running) await StartBluetooth();
+        }
+        finally { lifecycle.Release(); }
+    }
+    private async Task StartBluetooth()
+    {
+        if (bluetoothFactory is null || Sessions is not { } sessions || cert is null) { bluetoothError = L10n.Text("蓝牙不可用"); return; }
+        var id = Guid.ParseExact(Tls.Fingerprint(cert)[..32], "N");
+        IBluetoothHost? host = null;
+        try
+        {
+            host = bluetoothFactory(id, send => new UdpHost(store, sessions, () => pairing.Current, PairUdp, AttachHello, send));
+            await host.Start(); bluetooth = host; bluetoothError = null;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            if (host is not null) await host.DisposeAsync();
+            var unavailable = L10n.Text("蓝牙不可用");
+            bluetoothError = ex.Message == unavailable ? unavailable : unavailable + " · " + ex.Message;
+            sessions.Log(bluetoothError, true);
+        }
+    }
+    // A valid hello from one radio link may not acquire a new player on another.
+    // Duplicate requests on the original link receive its cached response.
+    private async Task<Player?> AttachHello(byte[] packet, TrustedDevice device, UdpSocket socket, IPAddress address)
+    {
+        var sessions = Sessions ?? throw new InvalidOperationException("Receiver unavailable");
+        var key = Convert.ToHexString(packet.AsSpan(5, 28)); // device ID and handshake nonce
+        lock (recentHello)
+        {
+            foreach (var item in recentHello.Where(p => p.Value is long at && Stopwatch.GetElapsedTime(at).TotalSeconds > 185).ToArray())
+                recentHello.Remove(item.Key);
+            if (recentHello.Count >= 512 || !recentHello.TryAdd(key, null)) return null;
+        }
+        try
+        {
+            var player = await sessions.Attach(device, socket, address);
+            lock (recentHello) recentHello[key] = Stopwatch.GetTimestamp();
+            return player;
+        }
+        catch
+        {
+            lock (recentHello) recentHello.Remove(key);
+            throw;
+        }
+    }
+    private async Task<(TrustedDevice Device, string Secret)> PairUdp(string token, string name)
+    {
+        await pairGate.WaitAsync();
+        try
+        {
+            if (string.IsNullOrWhiteSpace(name) || name.Length > 64 || name.Any(char.IsControl) || store.Data.Devices.Count >= 64 || !pairing.Consume(token))
+                throw new UnauthorizedAccessException("Pairing expired or unavailable");
+            var secret = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+            var device = new TrustedDevice(Guid.NewGuid(), name.Trim(), Store.Hash(secret), null, DateTimeOffset.UtcNow,
+                DateTimeOffset.UtcNow, Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)));
+            await store.Save(d => d with { Devices = [.. d.Devices, device] });
+            Sessions?.Log(L10n.Text("已授权 {0}", device.Name));
+            return (device, secret);
+        }
         finally { pairGate.Release(); }
     }
     private async Task Pair(HttpContext context)
@@ -121,9 +227,10 @@ public sealed class Receiver(Store store) : IAsyncDisposable
             if (!pairing.Consume(body.Token)) { context.Response.StatusCode = 401; return; }
             if (store.Data.Devices.Count >= 64) { context.Response.StatusCode = 409; return; }
             var secret = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
-            var device = new TrustedDevice(Guid.NewGuid(), body.Name.Trim(), Store.Hash(secret), null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+            var key = bluetooth?.Offer is null ? null : Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+            var device = new TrustedDevice(Guid.NewGuid(), body.Name.Trim(), Store.Hash(secret), null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, key);
             await store.Save(d => d with { Devices = [.. d.Devices, device] });
-            await context.Response.WriteAsJsonAsync(new { deviceId = device.Id, secret, name = store.Data.Config.Name, version = 1 }, Protocol.Json, context.RequestAborted);
+            await context.Response.WriteAsJsonAsync(new PairReply(device.Id, secret, store.Data.Config.Name, 1, key), Protocol.Json, context.RequestAborted);
             Sessions?.Log(L10n.Text("已授权 {0}", device.Name));
         }
         finally { pairGate.Release(); }
@@ -228,7 +335,9 @@ public sealed class Receiver(Store store) : IAsyncDisposable
     }
     private async Task StopCore()
     {
+        if (bluetooth is not null) { await bluetooth.DisposeAsync(); bluetooth = null; }
         discovery?.Dispose(); discovery = null;
+        if (udp is not null) { await udp.DisposeAsync(); udp = null; }
         if (quic is not null) { await quic.DisposeAsync(); quic = null; }
         if (Sessions is not null) { await Sessions.DisposeAsync(); Sessions = null; }
         if (app is not null) { await app.StopAsync(); await app.DisposeAsync(); app = null; }

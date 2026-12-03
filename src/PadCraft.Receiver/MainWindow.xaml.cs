@@ -26,6 +26,10 @@ public sealed partial class MainWindow : Window
     private bool ready, refreshing, exiting, showingLegal;
     private bool? statusRunning;
     private IReadOnlyList<LogEntry> visibleLogs = [];
+    private static readonly PlayerView[] EmptySeats = Enumerable.Range(1, 4).Select(slot => new PlayerView(slot, false)).ToArray();
+    private IReadOnlyList<PlayerView> visiblePlayers = EmptySeats;
+    private readonly PlayerCard[] playerCards;
+    private (int Slot, int Count, bool Connected, bool Paused, bool Running, bool DriverReady, string? Error)? playerHeader;
     private int selectedSlot = 1, tick;
     private DateTimeOffset qrExpiry;
     private readonly bool? gameMode;
@@ -41,7 +45,11 @@ public sealed partial class MainWindow : Window
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "PadCraft.ico"));
         AppWindow.Resize(new(1360, 980));
         store = new Store();
-        receiver = new(store);
+        receiver = new(store, (id, open) => new BluetoothHost(id, action => DispatcherQueue.TryEnqueue(() => action()), open));
+        playerCards = EmptySeats.Select(p => new PlayerCard(p.Slot, SelectPlayer, DisconnectPlayer)).ToArray();
+        foreach (var card in playerCards) PlayerGrid.Children.Add(card);
+        ArrangePlayers(PlayerGrid.ActualWidth);
+        ShowPlayers(EmptySeats);
         tray = new(() => DispatcherQueue.TryEnqueue(() => { AppWindow.Show(); Activate(); }),
             () => DispatcherQueue.TryEnqueue(async () => await Exit()));
         AppWindow.Closing += (_, e) => { if (!exiting) { e.Cancel = true; AppWindow.Hide(); } };
@@ -61,12 +69,13 @@ public sealed partial class MainWindow : Window
             await store.Save(data => data with { Config = config });
         }
         var addresses = ReceiverService.Addresses();
-        if (config.Address == "127.0.0.1" && addresses.Count > 0)
+        if (!addresses.Contains(config.Address) && (addresses.Count > 0 || config.Address != "127.0.0.1"))
         {
-            config = config with { Address = addresses[0] };
+            config = config with { Address = addresses.FirstOrDefault() ?? "127.0.0.1" };
             await store.Save(d => d with { Config = config });
         }
         PcName.Text = config.Name;
+        BluetoothSwitch.IsOn = config.Bluetooth;
         AddressBox.ItemsSource = addresses.Count > 0 ? addresses : new[] { "127.0.0.1" };
         AddressBox.SelectedItem = config.Address;
         PortBox.Value = config.Port;
@@ -88,6 +97,21 @@ public sealed partial class MainWindow : Window
         catch (Exception e) when (e is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or JsonException or System.Net.Sockets.SocketException or ArgumentException or System.ComponentModel.Win32Exception)
         { Notify(e.Message, InfoBarSeverity.Error); }
     }
+    private async void BluetoothChanged(object sender, RoutedEventArgs e)
+    {
+        if (!ready || exiting) return;
+        BluetoothSwitch.IsEnabled = false;
+        try
+        {
+            await Attempt(async () =>
+            {
+                await receiver.SetBluetooth(BluetoothSwitch.IsOn);
+                if (receiver.Running) await ShowQr();
+            });
+            BluetoothStatus.Text = receiver.BluetoothStatus;
+        }
+        finally { BluetoothSwitch.IsEnabled = true; }
+    }
     private void Notify(string message, InfoBarSeverity severity = InfoBarSeverity.Informational)
     { Notice.Message = message; Notice.Severity = severity; Notice.IsOpen = true; }
     private async void LanguageChanged(object sender, SelectionChangedEventArgs e)
@@ -103,7 +127,7 @@ public sealed partial class MainWindow : Window
                 Navigation.FlowDirection = L10n.IsRtl ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
                 VersionText.Text = L10n.Text("版本 {0}", ReadVersion());
                 InputPad.RefreshText(); tray.Refresh(); RefreshDevices();
-                statusRunning = null; tick = 9;
+                statusRunning = null; playerHeader = null; tick = 9;
                 LanguageBox.ItemsSource = L10n.Options();
                 LanguageBox.SelectedItem = ((LanguageChoice[])LanguageBox.ItemsSource).First(item => item.Code == L10n.Choice);
                 await Refresh();
@@ -144,6 +168,58 @@ public sealed partial class MainWindow : Window
         Grid.SetColumn(PairingCard, wide ? 1 : 0);
         Grid.SetRow(PairingCard, wide ? 0 : 1);
     }
+    private void PlayerSizeChanged(object sender, SizeChangedEventArgs e) => ArrangePlayers(e.NewSize.Width);
+    private void ArrangePlayers(double width)
+    {
+        const int minCardWidth = 220;
+        var gap = PlayerGrid.ColumnSpacing;
+        var columns = width >= 4 * minCardWidth + 3 * gap ? 4 : width >= 2 * minCardWidth + gap ? 2 : 1;
+        if (PlayerGrid.Children.Count == 0 || PlayerGrid.ColumnDefinitions.Count == columns) return;
+        PlayerGrid.ColumnDefinitions.Clear();
+        PlayerGrid.RowDefinitions.Clear();
+        for (var i = 0; i < columns; i++) PlayerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new(1, GridUnitType.Star) });
+        for (var i = 0; i < playerCards.Length / columns; i++) PlayerGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        foreach (var card in playerCards)
+        {
+            Grid.SetRow(card, (card.Slot - 1) / columns);
+            Grid.SetColumn(card, (card.Slot - 1) % columns);
+        }
+    }
+    private void SelectPlayer(int slot)
+    {
+        if (slot == selectedSlot || !visiblePlayers[slot - 1].Connected) return;
+        selectedSlot = slot;
+        ShowPlayers(visiblePlayers);
+    }
+    private async Task DisconnectPlayer(int slot, Guid deviceId)
+    {
+        if (receiver.Sessions is not { } sessions) return;
+        await Attempt(() => sessions.Kick(slot, 4003, deviceId));
+        await Refresh();
+    }
+    private void ShowPlayers(IReadOnlyList<PlayerView> players)
+    {
+        visiblePlayers = players;
+        var selected = players[selectedSlot - 1];
+        if (!selected.Connected)
+        {
+            selected = players.FirstOrDefault(p => p.Connected) ?? players[0];
+            selectedSlot = selected.Slot;
+        }
+        var sessions = receiver.Sessions;
+        InputPad.SetState(selected.State);
+        foreach (var p in players) playerCards[p.Slot - 1].Update(p, p.Connected && p.Slot == selectedSlot);
+        var count = players.Count(p => p.Connected);
+        var header = (selectedSlot, count, selected.Connected, selected.TimedOut, sessions is not null,
+            sessions?.Backend.Ready == true, sessions?.Backend.Error);
+        if (playerHeader == header) return;
+        playerHeader = header;
+        InputPlayer.Text = L10n.Text("玩家 {0}", selectedSlot);
+        InputHint.Text = sessions is null ? L10n.Text("服务未启动") : !selected.Connected ? L10n.Text("未连接") :
+            selected.TimedOut ? L10n.Text("输入暂停 · 已归中") :
+            sessions.Backend.Ready ? L10n.Text("Xbox 类型控制器") : sessions.Backend.Error ?? L10n.Text("诊断模式");
+        PlayerCount.Text = L10n.Text("{0} / 4 已连接", count);
+    }
     private async void DriverClick(object sender, RoutedEventArgs e) => await Attempt(async () =>
     {
         var path = SupportFile("PadCraft.DriverSetup.exe");
@@ -170,48 +246,18 @@ public sealed partial class MainWindow : Window
             if (sessions is null)
             {
                 RefreshLogs();
-                InputPad.SetState(null);
-                InputHint.Text = L10n.Text("服务未启动");
-                PlayerGrid.Children.Clear(); PlayerCount.Text = L10n.Text("0 / 4 已连接");
+                ShowPlayers(EmptySeats);
                 QrImage.Source = null; QrHint.Text = L10n.Text("启动接收器后生成配对码");
                 return;
             }
             var players = await sessions.Snapshot();
-            var selected = players.First(p => p.Slot == selectedSlot);
-            InputPad.SetState(selected.State);
-            InputPlayer.Text = L10n.Text("玩家 {0}", selectedSlot);
-            InputHint.Text = !selected.Connected ? L10n.Text("未连接") : selected.TimedOut ? L10n.Text("输入暂停 · 已归中") :
-                sessions.Backend.Ready ? L10n.Text("Xbox 类型控制器") : sessions.Backend.Error ?? L10n.Text("诊断模式");
+            if (!ReferenceEquals(sessions, receiver.Sessions)) return;
+            ShowPlayers(players);
             if (++tick % 10 != 0) return;
+            BluetoothStatus.Text = receiver.BluetoothStatus;
             NetworkText.Text = $"{store.Data.Config.Name}\n{store.Data.Config.Address}:{store.Data.Config.Port} · TLS";
             QrHint.Text = receiver.PairActive && qrExpiry > DateTimeOffset.Now ? L10n.Text("一次性配对码 · {0}s 后过期", (int)(qrExpiry - DateTimeOffset.Now).TotalSeconds) : L10n.Text("配对码已使用或过期，请刷新");
             if (!receiver.PairActive || qrExpiry <= DateTimeOffset.Now) QrImage.Source = null;
-            PlayerCount.Text = L10n.Text("{0} / 4 已连接", players.Count(p => p.Connected));
-            PlayerGrid.Children.Clear();
-            foreach (var player in players)
-            {
-                var panel = new StackPanel { Spacing = 10 };
-                panel.Children.Add(new TextBlock { Text = L10n.Text("玩家 {0}", player.Slot), FontSize = 12, Foreground = new SolidColorBrush(Colors.Gray) });
-                panel.Children.Add(new TextBlock { Text = player.Name ?? L10n.Text("未连接"), FontSize = 19, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-                var current = player.Connected && player.Slot == selectedSlot;
-                if (player.Connected)
-                {
-                    panel.Children.Add(new TextBlock { Text = player.TimedOut ? L10n.Text("输入暂停 · 已归中") : L10n.Text("● 已连接   {0}", player.Rtt is float r ? $"{r:F0} ms" : L10n.Text("RTT 待测")), FontSize = 12 });
-                    var select = new Button
-                    {
-                        Content = current ? L10n.Text("正在查看") : L10n.Text("查看输入"), HorizontalAlignment = HorizontalAlignment.Stretch,
-                        Background = new SolidColorBrush(current ? Color("#E8F3FC") : Colors.White),
-                        Foreground = new SolidColorBrush(current ? Color("#0078D4") : Color("#344054")),
-                        BorderBrush = new SolidColorBrush(current ? Color("#0078D4") : Color("#D7DEE8")),
-                    };
-                    select.Click += async (_, _) => { selectedSlot = player.Slot; tick = 9; await Refresh(); };
-                    panel.Children.Add(select);
-                    var kick = new Button { Content = L10n.Text("断开连接") };
-                    kick.Click += async (_, _) => await Attempt(() => sessions.Kick(player.Slot)); panel.Children.Add(kick);
-                }
-                var card = new Border { Child = panel, Background = new SolidColorBrush(Colors.White), CornerRadius = new(12), Padding = new(18), BorderThickness = new(1), BorderBrush = new SolidColorBrush(player.Slot == selectedSlot ? Color("#0078D4") : Color("#E5E9EF")) };
-                Grid.SetColumn(card, player.Slot - 1); PlayerGrid.Children.Add(card);
-            }
             RefreshLogs();
         }
         finally { refreshing = false; }
@@ -335,7 +381,7 @@ public sealed partial class MainWindow : Window
     private async void RestartClick(object sender, RoutedEventArgs e) => await Attempt(async () =>
     {
         if (!double.IsFinite(PortBox.Value) || PortBox.Value != Math.Floor(PortBox.Value)) throw new InvalidDataException(L10n.Text("请输入整数端口。"));
-        var config = new ReceiverConfig(PcName.Text.Trim(), AddressBox.SelectedItem as string ?? "127.0.0.1", (int)PortBox.Value, BackendBox.SelectedIndex == 1 ? "hidmaestro" : "diagnostic", BridgePath.Text.Trim());
+        var config = new ReceiverConfig(PcName.Text.Trim(), AddressBox.SelectedItem as string ?? "127.0.0.1", (int)PortBox.Value, BackendBox.SelectedIndex == 1 ? "hidmaestro" : "diagnostic", BridgePath.Text.Trim(), BluetoothSwitch.IsOn);
         if (string.IsNullOrWhiteSpace(config.Name) || config.Name.Length > 64 || config.Port is < 1024 or > 65535) throw new InvalidDataException(L10n.Text("电脑名称或端口无效。"));
         if (config.Backend == "hidmaestro" && !File.Exists(config.BridgePath)) throw new InvalidDataException(L10n.Text("请先选择有效的驱动桥文件。"));
         await receiver.DisposeAsync(); await store.Save(d => d with { Config = config }); await receiver.Start(); await ShowQr(); Notify(L10n.Text("接收服务已重启。"));

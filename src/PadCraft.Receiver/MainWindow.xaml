@@ -18,7 +18,7 @@
         <NavigationViewItem.Icon><FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE7E8;" /></NavigationViewItem.Icon>
       </NavigationViewItem>
     </NavigationView.FooterMenuItems>
-    <ScrollViewer Padding="36,26" HorizontalScrollBarVisibility="Disabled">
+    <ScrollViewer Padding="36,26" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
       <StackPanel Spacing="24" MaxWidth="1120" HorizontalAlignment="Stretch">
         <Border x:Name="StatusBadge" Background="#EBEBEB" BorderBrush="#DADADA" BorderThickness="1" CornerRadius="8" Padding="12,7" HorizontalAlignment="Right"><StackPanel Orientation="Horizontal" Spacing="7"><Ellipse x:Name="StatusDot" Width="7" Height="7" Fill="#808080" VerticalAlignment="Center" /><TextBlock x:Name="StatusText" Text="{Binding [服务未启动], Source={StaticResource Texts}}" Foreground="#616161" /></StackPanel></Border>
         <InfoBar x:Name="Notice" IsOpen="False" IsClosable="True" />
@@ -42,12 +42,20 @@
                 <Border Background="#F7F9FC" CornerRadius="12" Padding="12" HorizontalAlignment="Center" FlowDirection="LeftToRight"><Image x:Name="QrImage" Width="208" Height="208" /></Border>
                 <TextBlock x:Name="QrHint" TextAlignment="Center" FontSize="12" Foreground="#667085" TextWrapping="Wrap" />
                 <Button Content="{Binding [刷新配对码], Source={StaticResource Texts}}" Style="{StaticResource AccentButtonStyle}" CornerRadius="8" MinHeight="40" Padding="14,8" Click="QrClick" HorizontalAlignment="Stretch" />
+                <ToggleSwitch x:Name="BluetoothSwitch" Header="{Binding [蓝牙直连], Source={StaticResource Texts}}" Toggled="BluetoothChanged" />
+                <TextBlock x:Name="BluetoothStatus" FontSize="12" TextWrapping="Wrap" Foreground="#667085" />
                 <TextBlock x:Name="NetworkText" FontSize="12" TextWrapping="Wrap" Foreground="#667085" FlowDirection="LeftToRight" />
               </StackPanel>
             </Border>
           </Grid>
-          <Grid><TextBlock Text="{Binding [玩家席位], Source={StaticResource Texts}}" FontSize="21" FontWeight="SemiBold" /><TextBlock x:Name="PlayerCount" HorizontalAlignment="Right" Foreground="#616161" VerticalAlignment="Center" /></Grid>
-          <Grid x:Name="PlayerGrid" ColumnSpacing="14"><Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions></Grid>
+          <StackPanel Spacing="12">
+            <Grid ColumnSpacing="12">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+              <TextBlock Text="{Binding [玩家席位], Source={StaticResource Texts}}" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap" />
+              <TextBlock x:Name="PlayerCount" Grid.Column="1" Foreground="#616161" VerticalAlignment="Center" />
+            </Grid>
+            <Grid x:Name="PlayerGrid" ColumnSpacing="12" RowSpacing="12" SizeChanged="PlayerSizeChanged" />
+          </StackPanel>
         </StackPanel>
         <StackPanel x:Name="DevicesPane" Visibility="Collapsed" Spacing="20">
           <Grid><TextBlock Text="{Binding [设备], Source={StaticResource Texts}}" FontSize="22" FontWeight="SemiBold" Foreground="#202020" /><TextBlock x:Name="DeviceCount" Foreground="#667085" HorizontalAlignment="Right" VerticalAlignment="Center" /></Grid>
