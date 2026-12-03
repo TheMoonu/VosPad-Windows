@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -45,7 +44,7 @@ public static class Setup
         if (!IsAdmin) throw new UnauthorizedAccessException(L10n.Text("驱动安装需要管理员权限。"));
         SecurePath();
         using var sdk = OpenSdk(AppContext.BaseDirectory); // deny SDK writes/deletion until installation completes
-        EnsureIdle();
+        DriverUse.EnsureIdle();
         using (var registry = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
         using (var key = registry.CreateSubKey(@"SOFTWARE\PadCraft\Driver"))
             key.SetValue("RollbackCleanup", HasPackages() ? 0 : 1, RegistryValueKind.DWord);
@@ -57,7 +56,7 @@ public static class Setup
         if (!IsAdmin) throw new UnauthorizedAccessException(L10n.Text("驱动卸载需要管理员权限。"));
         SecurePath();
         using var sdk = OpenSdk(AppContext.BaseDirectory);
-        EnsureIdle();
+        DriverUse.EnsureIdle();
         InStage(RemoveSdk);
         if (HasPackages()) throw new IOException(L10n.Text("手柄驱动仍被系统占用，请重新启动 Windows 后重试卸载。"));
         RemoveCerts();
@@ -84,16 +83,6 @@ public static class Setup
         using var registry = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
         using var key = registry.OpenSubKey(@"SOFTWARE\PadCraft\Driver", writable: true);
         key?.SetValue("RollbackCleanup", 0, RegistryValueKind.DWord);
-    }
-
-    private static void EnsureIdle()
-    {
-        foreach (var name in new[] { "PadCraft.Receiver", "PadCraft.DriverBridge", "HIDMaestroTest", "PadForge" })
-        {
-            var processes = Process.GetProcessesByName(name);
-            try { if (processes.Length > 0) throw new InvalidOperationException(L10n.Text("请先完全退出 {0}，然后重试。关闭 VosPad 窗口后还需要从托盘退出。", name.StartsWith("PadCraft.", StringComparison.Ordinal) ? "VosPad" : name)); }
-            finally { foreach (var process in processes) process.Dispose(); }
-        }
     }
 
     private static void SecurePath()
